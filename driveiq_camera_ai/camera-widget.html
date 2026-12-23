@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DriveIQ Camera AI Demo</title>
+  <style>
+    body { font-family: Arial, sans-serif; max-width: 900px; margin: 24px auto; padding: 0 16px; color: #172033; }
+    video, #annotated { width: 100%; max-width: 640px; background: #111; border-radius: 12px; }
+    input, button { padding: 10px; margin: 6px 6px 6px 0; }
+    button { cursor: pointer; }
+    pre { white-space: pre-wrap; background: #f3f5f8; padding: 14px; border-radius: 10px; }
+    .row { display: flex; flex-wrap: wrap; gap: 12px; }
+    .panel { flex: 1 1 320px; }
+  </style>
+</head>
+<body>
+  <h1>DriveIQ Camera AI</h1>
+  <p>Use a camera only with permission. This demo detects visible objects and creates observations for instructor review.</p>
+
+  <div>
+    <label>Learner ID <input id="learnerId" value="demo-learner-001"></label>
+    <label>Assessment ID <input id="assessmentId" value="demo-assessment-001"></label>
+  </div>
+
+  <div>
+    <button id="startBtn">Start camera</button>
+    <button id="analyzeBtn" disabled>Analyze frame</button>
+    <button id="stopBtn" disabled>Stop camera</button>
+  </div>
+
+  <div class="row">
+    <section class="panel">
+      <h2>Camera</h2>
+      <video id="camera" autoplay playsinline muted></video>
+    </section>
+    <section class="panel">
+      <h2>AI result</h2>
+      <img id="annotated" alt="AI annotated frame">
+    </section>
+  </div>
+
+  <canvas id="capture" hidden></canvas>
+  <h2>Detection details</h2>
+  <pre id="result">Start the camera, then select Analyze frame.</pre>
+
+  <script>
+    const API_BASE = "http://127.0.0.1:8000";
+    const video = document.getElementById("camera");
+    const canvas = document.getElementById("capture");
+    const resultBox = document.getElementById("result");
+    const annotated = document.getElementById("annotated");
+    const startBtn = document.getElementById("startBtn");
+    const analyzeBtn = document.getElementById("analyzeBtn");
+    const stopBtn = document.getElementById("stopBtn");
+    let cameraStream = null;
+
+    startBtn.addEventListener("click", startCamera);
+    analyzeBtn.addEventListener("click", analyzeFrame);
+    stopBtn.addEventListener("click", stopCamera);
+
+    async function startCamera() {
+      try {
+        cameraStream = await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: {
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+            facingMode: { ideal: "environment" }
+          }
+        });
+        video.srcObject = cameraStream;
+        await video.play();
+        analyzeBtn.disabled = false;
+        stopBtn.disabled = false;
+        resultBox.textContent = "Camera started. Select Analyze frame.";
+      } catch (error) {
+        resultBox.textContent = "Camera error: " + error.message;
+      }
+    }
+
+    function stopCamera() {
+      if (cameraStream) {
+        cameraStream.getTracks().forEach(track => track.stop());
+        cameraStream = null;
+      }
+      video.srcObject = null;
+      analyzeBtn.disabled = true;
+      stopBtn.disabled = true;
+      resultBox.textContent = "Camera stopped.";
+    }
+
+    async function analyzeFrame() {
+      if (!cameraStream || !video.videoWidth) {
+        resultBox.textContent = "Start the camera first.";
+        return;
+      }
+
+      analyzeBtn.disabled = true;
+      resultBox.textContent = "Analysing frame...";
+
+      try {
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+        canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
+
+        const blob = await new Promise(resolve => canvas.toBlob(resolve, "image/jpeg", 0.85));
+        const form = new FormData();
+        form.append("file", blob, "driveiq-frame.jpg");
+        form.append("learner_id", document.getElementById("learnerId").value);
+        form.append("assessment_id", document.getElementById("assessmentId").value);
+
+        const response = await fetch(API_BASE + "/api/vision/analyze-frame", {
+          method: "POST",
+          body: form
+        });
+
+        const data = await response.json();
+        if (!response.ok) {
+          throw new Error(data.detail || "AI request failed.");
+        }
+
+        annotated.src = data.annotated_image;
+        resultBox.textContent = JSON.stringify({
+          learner_id: data.learner_id,
+          assessment_id: data.assessment_id,
+          captured_at: data.captured_at,
+          detections: data.detections,
+          observations: data.observations,
+          review_required: data.review_required,
+          disclaimer: data.disclaimer
+        }, null, 2);
+
+        window.dispatchEvent(new CustomEvent("driveiq-ai-result", { detail: data }));
+      } catch (error) {
+        resultBox.textContent = "Analysis error: " + error.message;
+      } finally {
+        analyzeBtn.disabled = false;
+      }
+    }
+  </script>
+</body>
+</html>
